@@ -1,0 +1,11 @@
+Prompt for INSURANCE CLAIM PREDICTION and DASHBOARD
+
+"""
+Problem: A college wants to identify students who may need additional
+training before campus placement.
+
+Solution needed: Build a model that predicts the placement outcome
+using historical student data.
+
+Please give a very simple, coder-friendly solution.
+"""

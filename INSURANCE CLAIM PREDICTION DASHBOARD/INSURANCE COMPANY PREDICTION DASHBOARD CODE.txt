@@ -1,0 +1,96 @@
+# ======== INSURANCE CLAIM PREDICTION + DASHBOARD (single cell) ========
+!pip -q install gspread
+import json, gspread
+import numpy as np, pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+from google.colab import auth
+from google.auth import default
+from sklearn.model_selection import train_test_split, cross_val_predict
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import accuracy_score, f1_score, ConfusionMatrixDisplay
+
+# 1. Data (200 practice policies, 5 inputs)
+rng = np.random.default_rng(42)
+n = 200
+df = pd.DataFrame({
+    "policy_id":       range(1, n + 1),
+    "age":             rng.integers(18, 75, n),
+    "vehicle_age":     rng.integers(0, 15, n),
+    "annual_premium":  rng.integers(5000, 40000, n),
+    "previous_claims": rng.integers(0, 5, n),
+    "vehicle_type":    rng.choice(["Car", "Bike", "SUV"], n),
+})
+score = (df.previous_claims * 0.9 + df.vehicle_age * 0.12 + (30 - df.age).clip(lower=0) * 0.05
+         + df.vehicle_type.map({"Car": 0, "Bike": 0.8, "SUV": 0.4}) - 3.4)
+df["claim"] = (score + rng.normal(0, 1, n) > 0).astype(int)      # 1 = claim, 0 = no claim
+df["age_group"] = pd.cut(df.age, [17, 29, 44, 59, 100], labels=["18-29", "30-44", "45-59", "60+"]).astype(str)
+
+# 2. Prepare inputs (text column -> numbers) and split
+features = ["age", "vehicle_age", "annual_premium", "previous_claims", "vehicle_type"]
+X, y = pd.get_dummies(df[features]), df["claim"]
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, stratify=y, random_state=42)
+
+# 3. Train
+model = RandomForestClassifier(n_estimators=100, random_state=42).fit(X_train, y_train)
+
+# 4. Evaluate
+pred = model.predict(X_test)
+print("Accuracy:", round(accuracy_score(y_test, pred), 2), "| F1:", round(f1_score(y_test, pred), 2))
+
+# 5. Predict: one new customer, then every policy
+new = pd.DataFrame([{"age": 24, "vehicle_age": 8, "annual_premium": 12000, "previous_claims": 2, "vehicle_type": "Bike"}])
+new_X = pd.get_dummies(new).reindex(columns=X.columns, fill_value=0)
+print("Sample customer claim probability:", f"{model.predict_proba(new_X)[0][1]:.0%}")
+
+df["claim_probability"] = cross_val_predict(model, X, y, cv=5, method="predict_proba")[:, 1].round(2)
+df["risk_level"] = pd.cut(df["claim_probability"], [-0.01, 0.3, 0.6, 1.0], labels=["Low", "Medium", "High"]).astype(str)
+print(df["risk_level"].value_counts())
+
+# 6. Dashboard
+sns.set_theme(style="whitegrid")
+fig, ax = plt.subplots(2, 3, figsize=(18, 9))
+fig.suptitle("Insurance Claim Dashboard", fontsize=18, fontweight="bold")
+
+colors = {"Low": "#2ecc71", "Medium": "#f39c12", "High": "#e74c3c"}
+counts = df.risk_level.value_counts().reindex(["Low", "Medium", "High"])
+ax[0, 0].pie(counts, labels=counts.index, autopct="%1.0f%%", startangle=90,
+             colors=[colors[i] for i in counts.index], wedgeprops={"width": 0.45})
+ax[0, 0].set_title("Policies by risk level")
+
+sns.barplot(x="previous_claims", y="claim", data=df, ax=ax[0, 1], color="#3498db", errorbar=None)
+ax[0, 1].set_title("Claim rate by previous claims"); ax[0, 1].set_ylabel("Claim rate")
+
+sns.barplot(x="age_group", y="claim", data=df, order=["18-29", "30-44", "45-59", "60+"],
+            ax=ax[0, 2], color="#9b59b6", errorbar=None)
+ax[0, 2].set_title("Claim rate by age group"); ax[0, 2].set_ylabel("Claim rate")
+
+sns.barplot(x="vehicle_type", y="claim", data=df, ax=ax[1, 0], color="#e67e22", errorbar=None)
+ax[1, 0].set_title("Claim rate by vehicle type"); ax[1, 0].set_ylabel("Claim rate")
+
+pd.Series(model.feature_importances_, index=X.columns).sort_values().plot.barh(ax=ax[1, 1], color="#16a085")
+ax[1, 1].set_title("What drives claims?")
+
+ConfusionMatrixDisplay.from_predictions(y_test, pred, ax=ax[1, 2], cmap="Blues", colorbar=False)
+ax[1, 2].set_title("Confusion matrix"); ax[1, 2].grid(False)
+
+plt.tight_layout(); plt.show()
+
+# 7. Send to Google Sheets (fresh sheet name)
+auth.authenticate_user()
+gc = gspread.authorize(default()[0])
+SHEET_NAME = "claims_v2"
+try:
+    sh = gc.open(SHEET_NAME)
+except gspread.SpreadsheetNotFound:
+    sh = gc.create(SHEET_NAME)
+ws = sh.sheet1
+ws.clear()
+ws.update(range_name="A1", values=[df.columns.tolist()] + json.loads(df.to_json(orient="values")))
+sh.share(None, perm_type="anyone", role="reader")
+
+# 8. Power BI link + check that the columns are there
+url = f"https://docs.google.com/spreadsheets/d/{sh.id}/export?format=csv&gid={ws.id}"
+print("\nColumns in the sheet:", pd.read_csv(url).columns.tolist())
+print("\nPOWER BI LINK (copy this):")
+print(url)
